@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="zh-TW" class="antialiased">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TW-RealTime-Price-Finder｜台灣即時商品比價與單位成本換算系統</title>
+  <meta name="description" content="輸入關鍵字於數秒內即時查詢 PChome、momo、家樂福、全聯、愛買、大潤發、蝦皮售價，自動解析規格並換算每 100ml、每 100g、每抽單位單價。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Inter"', '"Noto Sans TC"', 'system-ui', '-apple-system', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body
+  x-data="priceFinderApp()"
+  x-init="init()"
+  class="min-h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-zinc-950 dark:text-zinc-100"
+>
+  <!-- Top Bar -->
+  <header class="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/90">
+    <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
+          <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 sm:text-lg">
+            TW-RealTime-Price-Finder
+          </h1>
+          <p class="hidden text-xs text-slate-500 dark:text-zinc-400 sm:block">
+            台灣跨通路即時比價 × 包裝容量／入數自動換算單位成本
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <span
+          x-show="elapsedMs !== null"
+          x-cloak
+          class="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 sm:inline-flex"
+        >
+          <span x-text="cached ? '⚡ 15分快取命中' : '🌐 即時連線'"></span>
+          <span class="text-slate-400 dark:text-zinc-600">|</span>
+          <span class="tabular-nums" x-text="(elapsedMs / 1000).toFixed(2) + 's'"></span>
+        </span>
+
+        <button
+          @click="toggleDark()"
+          type="button"
+          aria-label="切換深色或淺色模式"
+          class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          <svg x-show="!dark" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+          </svg>
+          <svg x-show="dark" x-cloak class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
+    <!-- Search & Frequent List Panel -->
+    <section class="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/70 sm:p-6">
+      <form @submit.prevent="runSearch(false)" class="flex flex-col gap-3 sm:flex-row">
+        <div class="relative flex-1">
+          <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-slate-400">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </div>
+          <input
+            x-model="query"
+            type="text"
+            placeholder="輸入商品關鍵字，例如：無糖豆漿、舒潔衛生紙、雞胸肉、魚油..."
+            class="w-full rounded-xl border border-slate-300 bg-slate-50 py-3 pl-11 pr-20 text-sm text-slate-900 placeholder-slate-400 transition focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500 dark:focus:border-emerald-500 sm:text-base"
+          />
+          <button
+            x-show="query.length > 0"
+            @click="query = ''"
+            type="button"
+            class="absolute inset-y-0 right-3 my-auto h-7 rounded-md px-2 text-xs text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          >
+            清除
+          </button>
+        </div>
+
+        <div class="flex gap-2">
+          <button
+            type="submit"
+            :disabled="loading || !query.trim()"
+            class="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+          >
+            <svg x-show="loading" x-cloak class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+            </svg>
+            <span x-text="loading ? '比價中...' : '即時比價'"></span>
+          </button>
+
+          <button
+            @click="runSearch(true)"
+            :disabled="loading || !query.trim()"
+            type="button"
+            title="略過 15 分鐘快取，強制向各通路重新即時抓取"
+            class="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span class="hidden md:inline">強制更新</span>
+          </button>
+        </div>
+      </form>
+
+      <!-- Frequent List & Search History (localStorage) -->
+      <div class="mt-4 flex flex-col gap-2.5 border-t border-slate-100 pt-3.5 dark:border-zinc-800/80 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">常購清單</span>
+          <template x-for="kw in pinnedKeywords" :key="'pin-' + kw">
+            <div class="group inline-flex items-center rounded-full border border-slate-200 bg-slate-100/80 text-xs font-medium text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-emerald-600 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300">
+              <button
+                type="button"
+                @click="quickSearch(kw)"
+                class="px-3 py-1"
+                x-text="kw"
+              ></button>
+              <button
+                type="button"
+                @click.stop="removePinned(kw)"
+                title="從常購清單移除"
+                class="mr-1.5 hidden h-4 w-4 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200 hover:text-slate-700 group-hover:inline-flex dark:hover:bg-zinc-700"
+              >×</button>
+            </div>
+          </template>
+          <button
+            x-show="query.trim() && !pinnedKeywords.includes(query.trim())"
+            @click="addPinned(query.trim())"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-full border border-dashed border-emerald-400 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+          >
+            <span>+ 加入「<span x-text="query.trim()"></span>」</span>
+          </button>
+        </div>
+
+        <div x-show="recentKeywords.length > 0" x-cloak class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs text-slate-400 dark:text-zinc-500">最近：</span>
+          <template x-for="rk in recentKeywords.slice(0, 5)" :key="'rec-' + rk">
+            <button
+              type="button"
+              @click="quickSearch(rk)"
+              class="rounded-md px-2 py-0.5 text-xs text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-emerald-600 dark:text-zinc-400 dark:decoration-zinc-700 dark:hover:text-emerald-400"
+              x-text="rk"
+            ></button>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Store Status Bar -->
+    <section x-show="stores.length > 0" x-cloak class="mt-5">
+      <div class="mb-2 flex items-center justify-between">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+          各通路即時查詢進度與資料來源狀態
+        </h2>
+        <span class="text-xs text-slate-500 dark:text-zinc-400" x-text="storeSummaryText"></span>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+        <template x-for="st in stores" :key="st.store_id">
+          <div
+            :title="st.message || st.source_label"
+            class="flex flex-col justify-between rounded-xl border p-2.5 text-xs transition"
+            :class="{
+              'border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900': st.status === 'pending',
+              'border-emerald-200/80 bg-emerald-50/50 dark:border-emerald-900/60 dark:bg-emerald-950/20': st.status === 'success' && st.count > 0,
+              'border-sky-200/80 bg-sky-50/50 dark:border-sky-900/60 dark:bg-sky-950/20': st.status === 'fallback',
+              'border-amber-200/80 bg-amber-50/50 dark:border-amber-900/60 dark:bg-amber-950/20': st.status === 'blocked' || st.status === 'timeout' || st.status === 'error' || (st.status === 'success' && st.count === 0)
+            }"
+          >
+            <div class="flex items-center justify-between gap-1">
+              <span class="truncate font-semibold text-slate-800 dark:text-zinc-100" x-text="st.store_name"></span>
+              <span class="shrink-0">
+                <template x-if="st.status === 'pending'">
+                  <span class="inline-block animate-pulse">⏳</span>
+                </template>
+                <template x-if="st.status === 'success' && st.count > 0">
+                  <span>✅</span>
+                </template>
+                <template x-if="st.status === 'fallback'">
+                  <span>🔄</span>
+                </template>
+                <template x-if="st.status === 'blocked' || st.status === 'timeout' || st.status === 'error' || (st.status === 'success' && st.count === 0)">
+                  <span>⚠️</span>
+                </template>
+              </span>
+            </div>
+            <div class="mt-1.5 flex items-center justify-between gap-1 text-[11px]">
+              <span
+                class="rounded px-1.5 py-0.5 font-medium"
+                :class="{
+                  'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400': st.status === 'pending',
+                  'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300': st.status === 'success' && st.count > 0,
+                  'bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-300': st.status === 'fallback',
+                  'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300': st.status === 'blocked' || st.status === 'timeout' || st.status === 'error' || (st.status === 'success' && st.count === 0)
+                }"
+                x-text="st.status === 'pending' ? '查詢中' : st.source_label"
+              ></span>
+              <span class="tabular-nums text-slate-500 dark:text-zinc-400" x-show="st.status !== 'pending'">
+                <span x-text="st.count + '件'"></span>
+              </span>
+            </div>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- Best Deal Spotlight & Price History Curve -->
+    <section
+      x-show="bestUnitDeal !== null || historyPoints.length > 0"
+      x-cloak
+      class="mt-5 grid gap-4 lg:grid-cols-3"
+    >
+      <!-- Top Recommendation Banner -->
+      <div
+        x-show="bestUnitDeal !== null"
+        class="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-5 shadow-sm dark:border-emerald-900/70 dark:from-emerald-950/40 dark:to-zinc-900 lg:col-span-2"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-0.5 text-xs font-bold text-white">
+              <span>🏆 此時此刻單位單價最划算</span>
+            </div>
+            <h3 class="mt-2 line-clamp-2 text-base font-bold text-slate-900 dark:text-zinc-50 sm:text-lg" x-text="bestUnitDeal?.title"></h3>
+            <p class="mt-1 text-xs text-slate-600 dark:text-zinc-400">
+              通路：<span class="font-semibold text-slate-800 dark:text-zinc-200" x-text="bestUnitDeal?.store_name"></span>
+              <span class="mx-1.5">·</span>
+              規格拆解：<span class="font-mono text-emerald-700 dark:text-emerald-400" x-text="bestUnitDeal?.unit_spec?.breakdown"></span>
+            </p>
+          </div>
+          <div class="text-right">
+            <div class="text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-3xl">
+              $<span x-text="formatUnitPrice(bestUnitDeal?.unit_price)"></span>
+              <span class="text-sm font-semibold" x-text="bestUnitDeal?.unit_label?.replace('元', '')"></span>
+            </div>
+            <div class="mt-0.5 text-sm font-medium tabular-nums text-slate-600 dark:text-zinc-400">
+              總售價 $<span x-text="formatMoney(bestUnitDeal?.price)"></span>
+            </div>
+          </div>
+        </div>
+        <div class="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-emerald-200/70 pt-3 dark:border-emerald-900/50">
+          <span class="text-xs text-slate-600 dark:text-zinc-400" x-text="bestUnitDeal?.shipping_note || '請留意結帳運費門檻'"></span>
+          <a
+            :href="bestUnitDeal?.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+          >
+            前往最低單價賣場 ↗
+          </a>
+        </div>
+      </div>
+
+      <!-- Historical Lowest Price Curve (SQLite) -->
+      <div class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+        <div>
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+              歷史最低價追蹤曲線
+            </h3>
+            <span class="text-[11px] text-slate-400 dark:text-zinc-500" x-text="historyPoints.length + ' 筆紀錄'"></span>
+          </div>
+          <template x-if="historyPoints.length >= 2">
+            <div class="mt-3">
+              <svg viewBox="0 0 280 76" class="h-20 w-full overflow-visible">
+                <polyline
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="text-emerald-600 dark:text-emerald-400"
+                  :points="historySvgPoints"
+                ></polyline>
+                <g x-html="historyCirclesHtml"></g>
+              </svg>
+              <div class="mt-1 flex justify-between text-[11px] tabular-nums text-slate-500 dark:text-zinc-400">
+                <span>低點：<strong class="text-emerald-700 dark:text-emerald-400" x-text="historyMinLabel"></strong></span>
+                <span x-text="historyPoints[historyPoints.length - 1]?.recorded_at?.slice(5, 16)"></span>
+              </div>
+            </div>
+          </template>
+          <template x-if="historyPoints.length < 2">
+            <div class="mt-3 text-xs text-slate-500 dark:text-zinc-400">
+              <p>已將本次查詢最低價寫入 SQLite 歷史紀錄。</p>
+              <p class="mt-1 text-slate-400 dark:text-zinc-500" x-show="historyPoints.length === 1">
+                最新紀錄：$<span x-text="formatMoney(historyPoints[0]?.min_price)"></span>（<span x-text="historyPoints[0]?.store_name"></span>）
+              </p>
+            </div>
+          </template>
+        </div>
+        <p class="mt-2 text-[11px] text-slate-400 dark:text-zinc-500">
+          資料來源：本地 SQLite 價格追蹤庫
+        </p>
+      </div>
+    </section>
+
+    <!-- Controls: Category Filter Capsules, Dual Sort Switch & View Mode -->
+    <section
+      x-show="hasSearched"
+      x-cloak
+      class="mt-6 flex flex-col gap-3 border-b border-slate-200 pb-4 dark:border-zinc-800 lg:flex-row lg:items-center lg:justify-between"
+    >
+      <!-- Category Capsules -->
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          @click="category = 'all'"
+          class="rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm"
+          :class="category === 'all'
+            ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'"
+        >
+          全通路 (<span x-text="allItems.length"></span>)
+        </button>
+        <button
+          type="button"
+          @click="category = 'hypermarket'"
+          class="rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm"
+          :class="category === 'hypermarket'
+            ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'"
+        >
+          僅量販超市（家樂福、全聯、大潤發、愛買）
+        </button>
+        <button
+          type="button"
+          @click="category = 'ecommerce'"
+          class="rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm"
+          :class="category === 'ecommerce'
+            ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'"
+        >
+          僅電商（PChome、momo、蝦皮）
+        </button>
+      </div>
+
+      <!-- Dual Sort Mode + View Toggle -->
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-zinc-800 dark:bg-zinc-900">
+          <button
+            type="button"
+            @click="sortMode = 'unit'"
+            class="rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+            :class="sortMode === 'unit'
+              ? 'bg-emerald-600 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100'"
+          >
+            單位成本最低優先（最划算）
+          </button>
+          <button
+            type="button"
+            @click="sortMode = 'total'"
+            class="rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+            :class="sortMode === 'total'
+              ? 'bg-slate-900 text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900'
+              : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100'"
+          >
+            總價最低優先
+          </button>
+        </div>
+
+        <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+          <input type="checkbox" x-model="onlyParsed" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+          <span>僅看可換算單位</span>
+        </label>
+
+        <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900">
+          <button
+            type="button"
+            @click="viewMode = 'cards'"
+            class="rounded-md px-2.5 py-1 text-xs font-medium"
+            :class="viewMode === 'cards' ? 'bg-slate-100 text-slate-900 dark:bg-zinc-800 dark:text-white' : 'text-slate-500'"
+          >
+            卡片
+          </button>
+          <button
+            type="button"
+            @click="viewMode = 'table'"
+            class="rounded-md px-2.5 py-1 text-xs font-medium"
+            :class="viewMode === 'table' ? 'bg-slate-100 text-slate-900 dark:bg-zinc-800 dark:text-white' : 'text-slate-500'"
+          >
+            規格比較表
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Initial Welcome / Empty State -->
+    <section
+      x-show="!hasSearched && !loading"
+      class="mt-10 rounded-2xl border border-dashed border-slate-300 bg-white/70 p-10 text-center dark:border-zinc-800 dark:bg-zinc-900/40"
+    >
+      <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
+        <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
+        </svg>
+      </div>
+      <h2 class="mt-4 text-lg font-bold text-slate-900 dark:text-zinc-100">準備好精算每一筆採買的真實單價</h2>
+      <p class="mx-auto mt-2 max-w-xl text-sm text-slate-500 dark:text-zinc-400">
+        輸入商品關鍵字（或點擊上方常購清單），系統將於 3～5 秒內併發查詢台灣 7 大量販與電商通路，自動拆解「1000ml × 6入」、「100抽 × 12包 × 4串」找出真正最划算的選擇。
+      </p>
+    </section>
+
+    <!-- No Results After Search -->
+    <section
+      x-show="hasSearched && !loading && displayedItems.length === 0"
+      x-cloak
+      class="mt-8 rounded-2xl border border-slate-200 bg-white p-8 text-center dark:border-zinc-800 dark:bg-zinc-900"
+    >
+      <p class="text-sm font-medium text-slate-700 dark:text-zinc-300">目前篩選條件下查無符合的商品，請嘗試切換通路篩選或更換關鍵字。</p>
+    </section>
+
+    <!-- Card Grid View -->
+    <section
+      x-show="hasSearched && viewMode === 'cards' && displayedItems.length > 0"
+      x-cloak
+      class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+    >
+      <template x-for="(item, idx) in displayedItems" :key="item.id + '-' + idx">
+        <article
+          class="group relative flex flex-col justify-between rounded-2xl border bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-900"
+          :class="isLowestUnitDeal(item)
+            ? 'border-emerald-500 ring-1 ring-emerald-500/40 dark:border-emerald-500'
+            : 'border-slate-200 dark:border-zinc-800'"
+        >
+          <div>
+            <!-- Store Badge & Source Mode + Lowest Unit Badge -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span
+                  class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-bold"
+                  :class="storeBadgeClass(item.store_id)"
+                  x-text="item.store_name"
+                ></span>
+                <span
+                  class="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                  :class="item.source_mode === 'live_direct'
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                    : 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'"
+                  x-text="item.source_mode === 'live_direct' ? '直連即時' : '聚合索引'"
+                ></span>
+              </div>
+
+              <span
+                x-show="isLowestUnitDeal(item)"
+                class="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm"
+              >
+                ★ 最低單價
+              </span>
+              <span
+                x-show="!item.in_stock"
+                class="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+              >
+                暫無庫存
+              </span>
+            </div>
+
+            <!-- Image + Title -->
+            <div class="mt-3 flex gap-3.5">
+              <div class="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-100 bg-white dark:border-zinc-800 dark:bg-zinc-800">
+                <img
+                  x-show="item.image_url"
+                  :src="item.image_url"
+                  :alt="item.title"
+                  loading="lazy"
+                  @error="$el.style.display='none'"
+                  class="h-full w-full object-contain p-1"
+                />
+                <div
+                  x-show="!item.image_url"
+                  class="flex h-full w-full items-center justify-center text-slate-300 dark:text-zinc-600"
+                >
+                  <svg class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+                  </svg>
+                </div>
+              </div>
+
+              <div class="min-w-0 flex-1">
+                <h3
+                  class="line-clamp-3 text-sm font-semibold leading-snug text-slate-900 dark:text-zinc-100"
+                  :title="item.title"
+                  x-text="item.title"
+                ></h3>
+                <p
+                  x-show="item.promo_text"
+                  class="mt-1 truncate text-[11px] font-medium text-amber-700 dark:text-amber-400"
+                  x-text="item.promo_text"
+                ></p>
+              </div>
+            </div>
+
+            <!-- Price & Unit Cost Highlight Box -->
+            <div class="mt-4 flex items-end justify-between gap-3 rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-zinc-950/70">
+              <div>
+                <div class="text-[11px] text-slate-500 dark:text-zinc-400">總售價</div>
+                <div class="flex items-baseline gap-1.5">
+                  <span class="text-2xl font-extrabold tabular-nums tracking-tight text-slate-900 dark:text-white">
+                    $<span x-text="formatMoney(item.price)"></span>
+                  </span>
+                  <span
+                    x-show="item.original_price && item.original_price > item.price"
+                    class="text-xs tabular-nums text-slate-400 line-through"
+                    x-text="'$' + formatMoney(item.original_price)"
+                  ></span>
+                </div>
+              </div>
+
+              <div class="text-right">
+                <template x-if="item.unit_price !== null && item.unit_price !== undefined">
+                  <div>
+                    <div class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">換算單位單價</div>
+                    <div class="inline-flex items-baseline gap-0.5 rounded-lg bg-emerald-100/90 px-2 py-0.5 font-extrabold tabular-nums text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                      <span class="text-base" x-text="'$' + formatUnitPrice(item.unit_price)"></span>
+                      <span class="text-[11px] font-semibold" x-text="item.unit_label?.replace('元', '')"></span>
+                    </div>
+                  </div>
+                </template>
+                <template x-if="item.unit_price === null || item.unit_price === undefined">
+                  <div class="text-xs text-slate-400 dark:text-zinc-500">未標註容量/入數</div>
+                </template>
+              </div>
+            </div>
+
+            <!-- Spec Breakdown & Shipping Threshold -->
+            <div class="mt-2.5 space-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
+              <div x-show="item.unit_spec" class="flex items-center gap-1.5">
+                <span class="shrink-0 font-semibold text-slate-600 dark:text-zinc-300">規格：</span>
+                <span class="truncate font-mono" x-text="item.unit_spec?.breakdown"></span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span
+                  class="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="item.shipping_note?.includes('已達') ? 'bg-emerald-500' : 'bg-amber-500'"
+                ></span>
+                <span class="truncate" x-text="item.shipping_note || '依各通路結帳運費為準'"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Buy CTA -->
+          <div class="mt-4 pt-1">
+            <a
+              :href="item.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-600 dark:border-zinc-700 dark:bg-zinc-800 dark:hover:border-emerald-600 dark:hover:bg-emerald-600"
+            >
+              <span>前往購買</span>
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+              </svg>
+            </a>
+          </div>
+        </article>
+      </template>
+    </section>
+
+    <!-- Spec Comparison Table View -->
+    <section
+      x-show="hasSearched && viewMode === 'table' && displayedItems.length > 0"
+      x-cloak
+      class="mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900"
+    >
+      <div class="overflow-x-auto">
+        <table class="w-full border-collapse text-left text-xs sm:text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400">
+              <th class="px-4 py-3">通路 / 來源</th>
+              <th class="px-4 py-3">商品名稱</th>
+              <th class="px-4 py-3">規格拆解</th>
+              <th class="px-4 py-3 text-right">單位單價</th>
+              <th class="px-4 py-3 text-right">總售價</th>
+              <th class="px-4 py-3">運費提示</th>
+              <th class="px-4 py-3 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-zinc-800">
+            <template x-for="(item, idx) in displayedItems" :key="'tbl-' + item.id + '-' + idx">
+              <tr
+                class="transition hover:bg-slate-50/80 dark:hover:bg-zinc-800/50"
+                :class="isLowestUnitDeal(item) ? 'bg-emerald-50/40 dark:bg-emerald-950/20' : ''"
+              >
+                <td class="whitespace-nowrap px-4 py-3">
+                  <div class="flex flex-col gap-1">
+                    <span class="inline-flex w-fit rounded px-2 py-0.5 text-xs font-bold" :class="storeBadgeClass(item.store_id)" x-text="item.store_name"></span>
+                    <span class="text-[10px] text-slate-400" x-text="item.source_mode === 'live_direct' ? '直連即時' : '聚合索引'"></span>
+                  </div>
+                </td>
+                <td class="max-w-xs px-4 py-3">
+                  <div class="flex items-center gap-2">
+                    <span x-show="isLowestUnitDeal(item)" class="shrink-0 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">最低單價</span>
+                    <span class="line-clamp-2 font-medium text-slate-900 dark:text-zinc-100" x-text="item.title"></span>
+                  </div>
+                </td>
+                <td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-600 dark:text-zinc-300" x-text="item.unit_spec ? item.unit_spec.breakdown : '—'"></td>
+                <td class="whitespace-nowrap px-4 py-3 text-right font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  <span x-text="item.unit_price !== null && item.unit_price !== undefined ? ('$' + formatUnitPrice(item.unit_price) + item.unit_label.replace('元', '')) : '—'"></span>
+                </td>
+                <td class="whitespace-nowrap px-4 py-3 text-right font-extrabold tabular-nums text-slate-900 dark:text-white">
+                  $<span x-text="formatMoney(item.price)"></span>
+                </td>
+                <td class="max-w-[180px] px-4 py-3 text-xs text-slate-500 dark:text-zinc-400" x-text="item.shipping_note || '—'"></td>
+                <td class="whitespace-nowrap px-4 py-3 text-right">
+                  <a
+                    :href="item.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 dark:bg-zinc-800"
+                  >
+                    購買 ↗
+                  </a>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function priceFinderApp() {
+      const DEFAULT_PINS = ['無糖豆漿', '衛生紙', '雞胸肉', '魚油', '鮮奶'];
+      const STORAGE_PINS = 'tw_price_finder_pins_v1';
+      const STORAGE_RECENT = 'tw_price_finder_recent_v1';
+      const STORAGE_THEME = 'tw_price_finder_theme_v1';
+
+      return {
+        dark: false,
+        query: '無糖豆漿',
+        loading: false,
+        hasSearched: false,
+        cached: false,
+        elapsedMs: null,
+        category: 'all',
+        sortMode: 'unit',
+        onlyParsed: false,
+        viewMode: 'cards',
+        stores: [],
+        allItems: [],
+        historyPoints: [],
+        pinnedKeywords: [],
+        recentKeywords: [],
+        activeEventSource: null,
+
+        init() {
+          const savedTheme = localStorage.getItem(STORAGE_THEME);
+          if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            this.dark = true;
+            document.documentElement.classList.add('dark');
+          }
+          try {
+            const pins = JSON.parse(localStorage.getItem(STORAGE_PINS) || 'null');
+            this.pinnedKeywords = Array.isArray(pins) && pins.length ? pins : DEFAULT_PINS;
+          } catch {
+            this.pinnedKeywords = DEFAULT_PINS;
+          }
+          try {
+            const rec = JSON.parse(localStorage.getItem(STORAGE_RECENT) || '[]');
+            this.recentKeywords = Array.isArray(rec) ? rec : [];
+          } catch {
+            this.recentKeywords = [];
+          }
+        },
+
+        toggleDark() {
+          this.dark = !this.dark;
+          document.documentElement.classList.toggle('dark', this.dark);
+          localStorage.setItem(STORAGE_THEME, this.dark ? 'dark' : 'light');
+        },
+
+        addPinned(kw) {
+          if (!kw || this.pinnedKeywords.includes(kw)) return;
+          this.pinnedKeywords.unshift(kw);
+          localStorage.setItem(STORAGE_PINS, JSON.stringify(this.pinnedKeywords.slice(0, 12)));
+        },
+
+        removePinned(kw) {
+          this.pinnedKeywords = this.pinnedKeywords.filter((k) => k !== kw);
+          localStorage.setItem(STORAGE_PINS, JSON.stringify(this.pinnedKeywords));
+        },
+
+        saveRecent(kw) {
+          const filtered = this.recentKeywords.filter((k) => k !== kw);
+          this.recentKeywords = [kw, ...filtered].slice(0, 8);
+          localStorage.setItem(STORAGE_RECENT, JSON.stringify(this.recentKeywords));
+        },
+
+        quickSearch(kw) {
+          this.query = kw;
+          this.runSearch(false);
+        },
+
+        runSearch(forceRefresh = false) {
+          const q = this.query.trim();
+          if (!q) return;
+          this.saveRecent(q);
+
+          if (this.activeEventSource) {
+            this.activeEventSource.close();
+            this.activeEventSource = null;
+          }
+
+          this.loading = true;
+          this.hasSearched = true;
+          this.cached = false;
+          this.elapsedMs = null;
+          this.stores = [];
+          this.allItems = [];
+
+          const params = new URLSearchParams({
+            q,
+            sort: this.sortMode,
+            category: 'all',
+            refresh: forceRefresh ? 'true' : 'false',
+          });
+
+          const es = new EventSource(`/api/search/stream?${params.toString()}`);
+          this.activeEventSource = es;
+
+          es.addEventListener('store_status', (evt) => {
+            try {
+              const st = JSON.parse(evt.data);
+              const idx = this.stores.findIndex((s) => s.store_id === st.store_id);
+              if (idx >= 0) {
+                this.stores.splice(idx, 1, st);
+              } else {
+                this.stores.push(st);
+              }
+            } catch {}
+          });
+
+          es.addEventListener('result', (evt) => {
+            try {
+              const data = JSON.parse(evt.data);
+              this.allItems = data.items || [];
+              if (Array.isArray(data.stores) && data.stores.length) {
+                this.stores = data.stores;
+              }
+              this.cached = !!data.cached;
+              this.elapsedMs = data.elapsed_ms;
+              this.fetchHistory(q);
+            } catch {}
+          });
+
+          es.addEventListener('done', () => {
+            this.loading = false;
+            es.close();
+            this.activeEventSource = null;
+          });
+
+          es.onerror = async () => {
+            es.close();
+            this.activeEventSource = null;
+            if (this.allItems.length === 0) {
+              await this.fallbackRestSearch(q, forceRefresh);
+            }
+            this.loading = false;
+          };
+        },
+
+        async fallbackRestSearch(q, forceRefresh) {
+          try {
+            const params = new URLSearchParams({
+              q,
+              sort: this.sortMode,
+              category: 'all',
+              refresh: forceRefresh ? 'true' : 'false',
+            });
+            const res = await fetch(`/api/search?${params.toString()}`);
+            if (res.ok) {
+              const data = await res.json();
+              this.allItems = data.items || [];
+              this.stores = data.stores || [];
+              this.cached = !!data.cached;
+              this.elapsedMs = data.elapsed_ms;
+              this.fetchHistory(q);
+            }
+          } catch {}
+        },
+
+        async fetchHistory(q) {
+          try {
+            const res = await fetch(`/api/history?q=${encodeURIComponent(q)}&limit=20`);
+            if (res.ok) {
+              this.historyPoints = await res.json();
+            }
+          } catch {
+            this.historyPoints = [];
+          }
+        },
+
+        get displayedItems() {
+          let list = this.allItems.slice();
+          if (this.category !== 'all') {
+            list = list.filter((it) => it.store_category === this.category);
+          }
+          if (this.onlyParsed) {
+            list = list.filter((it) => it.unit_price !== null && it.unit_price !== undefined);
+          }
+
+          if (this.sortMode === 'total') {
+            list.sort((a, b) => {
+              if (a.in_stock !== b.in_stock) return a.in_stock ? -1 : 1;
+              if (a.price !== b.price) return a.price - b.price;
+              const ua = a.unit_price ?? Infinity;
+              const ub = b.unit_price ?? Infinity;
+              return ua - ub;
+            });
+          } else {
+            const domKey = this.dominantUnitSignature(list);
+            list.sort((a, b) => {
+              if (a.in_stock !== b.in_stock) return a.in_stock ? -1 : 1;
+              const ta = this.unitTier(a, domKey);
+              const tb = this.unitTier(b, domKey);
+              if (ta !== tb) return ta - tb;
+              const ua = a.unit_price ?? Infinity;
+              const ub = b.unit_price ?? Infinity;
+              if (ua !== ub) return ua - ub;
+              return a.price - b.price;
+            });
+          }
+          return list;
+        },
+
+        dominantUnitSignature(items) {
+          const counts = {};
+          for (const it of items) {
+            if (!it.unit_spec) continue;
+            const key = it.unit_spec.unit_type === 'count' ? `count:${it.unit_spec.base_unit}` : it.unit_spec.unit_type;
+            counts[key] = (counts[key] || 0) + 1;
+          }
+          let best = null;
+          let max = 0;
+          for (const [k, c] of Object.entries(counts)) {
+            if (c > max) {
+              max = c;
+              best = k;
+            }
+          }
+          return best;
+        },
+
+        unitTier(it, domKey) {
+          if (!it.unit_spec || it.unit_price === null || it.unit_price === undefined) return 2;
+          const key = it.unit_spec.unit_type === 'count' ? `count:${it.unit_spec.base_unit}` : it.unit_spec.unit_type;
+          return !domKey || key === domKey ? 0 : 1;
+        },
+
+        get bestUnitDeal() {
+          const domKey = this.dominantUnitSignature(this.displayedItems);
+          const candidates = this.displayedItems.filter(
+            (it) => it.in_stock && it.unit_price !== null && it.unit_price !== undefined && this.unitTier(it, domKey) === 0
+          );
+          if (!candidates.length) return null;
+          return candidates.reduce((best, cur) => (cur.unit_price < best.unit_price ? cur : best), candidates[0]);
+        },
+
+        isLowestUnitDeal(item) {
+          const best = this.bestUnitDeal;
+          return best && best.id === item.id && best.store_id === item.store_id && best.price === item.price;
+        },
+
+        get storeSummaryText() {
+          const done = this.stores.filter((s) => s.status !== 'pending').length;
+          const ok = this.stores.filter((s) => s.count > 0).length;
+          return `已完成 ${done}/${this.stores.length} 通路（${ok} 個通路有貨）`;
+        },
+
+        get historyPlotCoords() {
+          const pts = this.historyPoints;
+          if (pts.length < 2) return [];
+          const vals = pts.map((p) => p.min_unit_price ?? p.min_price);
+          const minV = Math.min(...vals);
+          const maxV = Math.max(...vals);
+          const span = maxV - minV || 1;
+          return pts.map((p, i) => {
+            const v = p.min_unit_price ?? p.min_price;
+            const x = 8 + (i / (pts.length - 1)) * 264;
+            const y = 64 - ((v - minV) / span) * 52;
+            const label = `${p.recorded_at} | ${p.store_name} | $${v}${p.unit_label ? p.unit_label.replace('元', '') : ''}`;
+            return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), label };
+          });
+        },
+
+        get historySvgPoints() {
+          return this.historyPlotCoords.map((c) => `${c.x},${c.y}`).join(' ');
+        },
+
+        get historyCirclesHtml() {
+          const esc = (s) =>
+            String(s)
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;');
+          return this.historyPlotCoords
+            .map(
+              (c) =>
+                `<circle cx="${c.x}" cy="${c.y}" r="3.4" class="fill-emerald-600 dark:fill-emerald-400"><title>${esc(c.label)}</title></circle>`
+            )
+            .join('');
+        },
+
+        get historyMinLabel() {
+          if (!this.historyPoints.length) return '';
+          const useUnit = this.historyPoints.some((p) => p.min_unit_price !== null && p.min_unit_price !== undefined);
+          if (useUnit) {
+            const pts = this.historyPoints.filter((p) => p.min_unit_price !== null);
+            const best = pts.reduce((a, b) => (b.min_unit_price < a.min_unit_price ? b : a), pts[0]);
+            return `$${this.formatUnitPrice(best.min_unit_price)}${(best.unit_label || '').replace('元', '')}`;
+          }
+          const best = this.historyPoints.reduce((a, b) => (b.min_price < a.min_price ? b : a), this.historyPoints[0]);
+          return `$${this.formatMoney(best.min_price)}`;
+        },
+
+        storeBadgeClass(storeId) {
+          const map = {
+            pchome: 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300',
+            carrefour: 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300',
+            momo: 'bg-pink-100 text-pink-800 dark:bg-pink-950/70 dark:text-pink-300',
+            amart: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300',
+            pxmart: 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300',
+            shopee: 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300',
+            rtmart: 'bg-teal-100 text-teal-800 dark:bg-teal-950/70 dark:text-teal-300',
+          };
+          return map[storeId] || 'bg-slate-100 text-slate-800 dark:bg-zinc-800 dark:text-zinc-200';
+        },
+
+        formatMoney(val) {
+          if (val === null || val === undefined) return '—';
+          return Number(val).toLocaleString('zh-TW', { maximumFractionDigits: 0 });
+        },
+
+        formatUnitPrice(val) {
+          if (val === null || val === undefined) return '—';
+          const num = Number(val);
+          if (num < 1) return num.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+          return num.toFixed(2);
+        },
+      };
+    }
+  </script>
+</body>
+</html>
