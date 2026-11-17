@@ -63,6 +63,23 @@
         </span>
 
         <button
+          @click="settingsOpen = !settingsOpen"
+          type="button"
+          title="設定後端 API 位址（若使用靜態代管時適用）"
+          aria-label="後端 API 設定"
+          class="inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition"
+          :class="(isStaticHost && !apiBase)
+            ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'"
+        >
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span class="hidden sm:inline" x-text="apiBase ? '自訂 API' : 'API'"></span>
+        </button>
+
+        <button
           @click="toggleDark()"
           type="button"
           aria-label="切換深色或淺色模式"
@@ -80,6 +97,59 @@
   </header>
 
   <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
+    <!-- Backend API Configuration Panel (for static Pages hosting or custom remote backend) -->
+    <section
+      x-show="settingsOpen"
+      x-cloak
+      class="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900"
+    >
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900 dark:text-zinc-100">後端比價引擎連線設定</h2>
+          <p class="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+            若由 Render、GitHub Codespaces 或本地 FastAPI 直接開啟，此欄位保持空白即可（自動連線同網域後端）。若透過純靜態網頁（如 GitHub Pages）開啟，請貼上您的後端服務網址。
+          </p>
+        </div>
+        <button
+          @click="settingsOpen = false"
+          type="button"
+          class="rounded-md px-2 py-1 text-xs text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-800"
+        >關閉</button>
+      </div>
+      <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+        <input
+          x-model="apiBaseInput"
+          type="url"
+          placeholder="例如：https://tw-realtime-price-finder.onrender.com（留空則使用同網域）"
+          class="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 sm:text-sm"
+        />
+        <div class="flex gap-2">
+          <button
+            @click="testAndSaveApiBase()"
+            type="button"
+            class="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+          >測試並套用</button>
+          <button
+            x-show="apiBase"
+            @click="clearApiBase()"
+            type="button"
+            class="rounded-xl border border-slate-300 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >重設預設</button>
+        </div>
+      </div>
+      <p x-show="apiStatusText" class="mt-2 text-xs font-medium text-emerald-700 dark:text-emerald-400" x-text="apiStatusText"></p>
+    </section>
+
+    <!-- Connection / API Error Alert -->
+    <section
+      x-show="errorMessage"
+      x-cloak
+      class="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-200"
+    >
+      <span x-text="errorMessage"></span>
+      <button @click="errorMessage = ''" type="button" class="shrink-0 font-semibold underline">關閉</button>
+    </section>
+
     <!-- Search & Frequent List Panel -->
     <section class="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/70 sm:p-6">
       <form @submit.prevent="runSearch(false)" class="flex flex-col gap-3 sm:flex-row">
@@ -655,6 +725,7 @@
       const STORAGE_PINS = 'tw_price_finder_pins_v1';
       const STORAGE_RECENT = 'tw_price_finder_recent_v1';
       const STORAGE_THEME = 'tw_price_finder_theme_v1';
+      const STORAGE_API_BASE = 'tw_price_finder_api_base_v1';
 
       return {
         dark: false,
@@ -673,6 +744,12 @@
         pinnedKeywords: [],
         recentKeywords: [],
         activeEventSource: null,
+        apiBase: '',
+        apiBaseInput: '',
+        apiStatusText: '',
+        settingsOpen: false,
+        errorMessage: '',
+        isStaticHost: false,
 
         init() {
           const savedTheme = localStorage.getItem(STORAGE_THEME);
@@ -680,6 +757,26 @@
             this.dark = true;
             document.documentElement.classList.add('dark');
           }
+
+          this.isStaticHost = window.location.protocol === 'file:' || window.location.hostname.endsWith('.github.io');
+          const urlParams = new URLSearchParams(window.location.search);
+          const rawApiParam = (urlParams.get('api') || '').trim().replace(/\/+$/, '');
+          const normalizeBase = (u) => {
+            if (!u) return '';
+            return /^https?:\/\//i.test(u) ? u : `https://${u}`;
+          };
+          const apiParam = normalizeBase(rawApiParam);
+          if (apiParam) {
+            this.apiBase = apiParam;
+            localStorage.setItem(STORAGE_API_BASE, apiParam);
+          } else {
+            this.apiBase = normalizeBase((localStorage.getItem(STORAGE_API_BASE) || '').trim().replace(/\/+$/, ''));
+          }
+          this.apiBaseInput = this.apiBase;
+          if (this.isStaticHost && !this.apiBase) {
+            this.settingsOpen = true;
+          }
+
           try {
             const pins = JSON.parse(localStorage.getItem(STORAGE_PINS) || 'null');
             this.pinnedKeywords = Array.isArray(pins) && pins.length ? pins : DEFAULT_PINS;
@@ -692,6 +789,41 @@
           } catch {
             this.recentKeywords = [];
           }
+        },
+
+        apiUrl(path) {
+          return (this.apiBase ? this.apiBase.replace(/\/+$/, '') : '') + path;
+        },
+
+        async testAndSaveApiBase() {
+          let candidate = (this.apiBaseInput || '').trim().replace(/\/+$/, '');
+          this.apiStatusText = '';
+          this.errorMessage = '';
+          if (!candidate) {
+            this.clearApiBase();
+            return;
+          }
+          if (!/^https?:\/\//i.test(candidate)) {
+            candidate = `https://${candidate}`;
+          }
+          try {
+            const res = await fetch(`${candidate}/api/health`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            this.apiBase = candidate;
+            this.apiBaseInput = candidate;
+            localStorage.setItem(STORAGE_API_BASE, candidate);
+            this.apiStatusText = '✅ 連線成功，已儲存後端位址！';
+            this.settingsOpen = false;
+          } catch (err) {
+            this.apiStatusText = `❌ 無法連線至 ${candidate}/api/health（請確認服務已啟動且網址正確）`;
+          }
+        },
+
+        clearApiBase() {
+          this.apiBase = '';
+          this.apiBaseInput = '';
+          localStorage.removeItem(STORAGE_API_BASE);
+          this.apiStatusText = '已恢復使用同網域後端位址';
         },
 
         toggleDark() {
@@ -725,6 +857,14 @@
         runSearch(forceRefresh = false) {
           const q = this.query.trim();
           if (!q) return;
+
+          this.errorMessage = '';
+          if (this.isStaticHost && !this.apiBase) {
+            this.settingsOpen = true;
+            this.errorMessage = '純靜態頁面（GitHub Pages）無法直接執行爬蟲，請先上方填入後端 API 網址或改用 Codespaces / Render 開啟完整系統。';
+            return;
+          }
+
           this.saveRecent(q);
 
           if (this.activeEventSource) {
@@ -746,7 +886,7 @@
             refresh: forceRefresh ? 'true' : 'false',
           });
 
-          const es = new EventSource(`/api/search/stream?${params.toString()}`);
+          const es = new EventSource(this.apiUrl(`/api/search/stream?${params.toString()}`));
           this.activeEventSource = es;
 
           es.addEventListener('store_status', (evt) => {
@@ -798,7 +938,7 @@
               category: 'all',
               refresh: forceRefresh ? 'true' : 'false',
             });
-            const res = await fetch(`/api/search?${params.toString()}`);
+            const res = await fetch(this.apiUrl(`/api/search?${params.toString()}`));
             if (res.ok) {
               const data = await res.json();
               this.allItems = data.items || [];
@@ -806,13 +946,17 @@
               this.cached = !!data.cached;
               this.elapsedMs = data.elapsed_ms;
               this.fetchHistory(q);
+            } else {
+              this.errorMessage = `後端比價服務回應異常（HTTP ${res.status}），請稍後再試。`;
             }
-          } catch {}
+          } catch {
+            this.errorMessage = '無法連線至比價後端服務，請確認服務是否已啟動（若剛部署於 Render 免費方案，首次喚醒約需 30 秒，請稍後重試）。';
+          }
         },
 
         async fetchHistory(q) {
           try {
-            const res = await fetch(`/api/history?q=${encodeURIComponent(q)}&limit=20`);
+            const res = await fetch(this.apiUrl(`/api/history?q=${encodeURIComponent(q)}&limit=20`));
             if (res.ok) {
               this.historyPoints = await res.json();
             }

@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: tw-realtime-price-finder
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8000"

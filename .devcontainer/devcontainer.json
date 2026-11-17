@@ -1,0 +1,16 @@
+{
+  "name": "TW-RealTime-Price-Finder",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "hostRequirements": {
+    "cpus": 2
+  },
+  "postCreateCommand": "pip install --no-cache-dir -r requirements.txt && python -m playwright install chromium && (sudo \"$(command -v python)\" -m playwright install-deps chromium || python -m playwright install-deps chromium || true)",
+  "postStartCommand": "pgrep -f 'uvicorn app.main:app' >/dev/null || setsid python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 > /tmp/uvicorn.log 2>&1 < /dev/null &",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": {
+      "label": "TW-RealTime-Price-Finder Web UI",
+      "onAutoForward": "openBrowser"
+    }
+  }
+}
