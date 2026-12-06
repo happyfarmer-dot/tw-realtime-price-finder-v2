@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+from typing import Optional
 from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
 from app.adapters.base import (
     BaseStoreAdapter,
+    BatchCallback,
     aggregator_index,
-    create_http_client,
     extract_price_number,
+    http_pool,
     playwright_pool,
+    random_headers,
 )
 from app.engine.unit_parser import parse_unit_info
 from app.models import ProductItem, SourceMode, StoreCategory
@@ -19,51 +23,55 @@ class CarrefourAdapter(BaseStoreAdapter):
     store_id = "carrefour"
     store_name = "家樂福線上購物"
     store_category = StoreCategory.HYPERMARKET
-    timeout_seconds = 5.8
+    timeout_seconds = 9.5
     free_shipping_threshold = 800
     default_shipping_note = "家樂福常溫滿 $800 / 快速配滿 $499 免運"
 
     BASE_URL = "https://online.carrefour.com.tw"
     FALLBACK_HOST = "https://online.uni-prosperity.com.tw"
+    PAGE_STARTS = (0, 24, 48, 72)  # 4 頁併發，約 96~100 筆
 
-    async def search(self, keyword: str) -> list[ProductItem]:
-        search_url = f"{self.BASE_URL}/zh/search/?q={quote(keyword)}"
-        html = ""
-        used_playwright = False
+    async def search(
+        self,
+        keyword: str,
+        on_batch: Optional[BatchCallback] = None,
+    ) -> list[ProductItem]:
+        client = await http_pool.get_client()
+        seen_pids: set[str] = set()
+        all_items: list[ProductItem] = []
 
-        # 1. 優先直連 httpx
-        try:
-            async with create_http_client(timeout=3.8) as client:
-                resp = await client.get(search_url)
-                if resp.status_code == 200 and "gtm-product-alink" in resp.text:
-                    html = resp.text
-        except Exception:
-            html = ""
-
-        # 2. 若遇 Cloudflare / WAF 阻擋或未渲染，自動降級切換至 Playwright 無頭瀏覽器
-        if not html:
+        async def _fetch_offset(start: int) -> list[ProductItem]:
+            url = f"{self.BASE_URL}/zh/search/?q={quote(keyword)}"
+            if start > 0:
+                url += f"&start={start}&sz=24"
             try:
-                used_playwright = True
-                html = await playwright_pool.fetch_html(
-                    search_url,
-                    wait_selector="a.gtm-product-alink",
-                    timeout_ms=4200,
-                    wait_extra_ms=300,
-                )
+                resp = await client.get(url, headers=random_headers(), timeout=4.0)
+                if resp.status_code != 200 or "gtm-product-alink" not in resp.text:
+                    return []
+                batch = self._parse_carrefour_html(resp.text, seen_pids)
+                if batch:
+                    all_items.extend(batch)
+                    if on_batch is not None:
+                        await on_batch(batch)
+                return batch
             except Exception:
-                html = ""
+                return []
 
-        items = self._parse_carrefour_html(html) if html else []
-        if items:
-            note = "Playwright 無頭擷取" if used_playwright else f"取得 {len(items)} 筆直連商品"
-            self._set_run_meta(SourceMode.LIVE_DIRECT, note)
-            return items
+        # 1. 多頁併發直連 httpx
+        await asyncio.gather(*[_fetch_offset(st) for st in self.PAGE_STARTS])
+        if all_items:
+            self._set_run_meta(SourceMode.LIVE_DIRECT, f"取得 {len(all_items)} 筆直連商品")
+            return all_items
 
-        # 3. 最後防線：若仍受 WAF 阻擋，改由飛比聚合索引過濾萬家福（家樂福線上購物）
-        fb_rows = await aggregator_index.fetch_feebee(keyword, timeout=3.0)
+        # 2. 若直連受 WAF 阻擋，先快速查飛比聚合索引（多頁）即時回傳
+        fb_rows = await aggregator_index.fetch_feebee(keyword, timeout=3.5, pages=3)
         fallback_items: list[ProductItem] = []
+        seen_fb: set[str] = set()
         for row in fb_rows:
             if row["provider"] == "cec" or "家樂福" in row["store"] or "萬家福" in row["store"]:
+                if row["id"] in seen_fb:
+                    continue
+                seen_fb.add(row["id"])
                 price = row["price"]
                 spec = parse_unit_info(row["title"], price)
                 fallback_items.append(
@@ -87,17 +95,36 @@ class CarrefourAdapter(BaseStoreAdapter):
                     )
                 )
         if fallback_items:
+            if on_batch is not None:
+                await on_batch(fallback_items)
             self._set_run_meta(SourceMode.AGGREGATED_FALLBACK, "直連受限，改採聚合索引")
             return fallback_items
+
+        # 3. 最後防線：Playwright 無頭瀏覽器
+        try:
+            search_url = f"{self.BASE_URL}/zh/search/?q={quote(keyword)}"
+            html = await playwright_pool.fetch_html(
+                search_url,
+                wait_selector="a.gtm-product-alink",
+                timeout_ms=4200,
+                wait_extra_ms=300,
+            )
+            pw_items = self._parse_carrefour_html(html, seen_pids)
+            if pw_items:
+                if on_batch is not None:
+                    await on_batch(pw_items)
+                self._set_run_meta(SourceMode.LIVE_DIRECT, "Playwright 無頭擷取")
+                return pw_items
+        except Exception:
+            pass
 
         self._set_run_meta(SourceMode.RATE_LIMITED, "家樂福防護阻擋或查無符合商品")
         return []
 
-    def _parse_carrefour_html(self, html: str) -> list[ProductItem]:
+    def _parse_carrefour_html(self, html: str, seen_pids: set[str]) -> list[ProductItem]:
         soup = BeautifulSoup(html, "lxml")
         anchors = soup.select("a.gtm-product-alink")
         items: list[ProductItem] = []
-        seen_pids: set[str] = set()
 
         for a in anchors:
             pid = (a.get("data-pid") or "").strip()
@@ -158,8 +185,6 @@ class CarrefourAdapter(BaseStoreAdapter):
                     unit_label=spec.unit_label if spec else None,
                 )
             )
-            if len(items) >= 25:
-                break
 
         return items
 

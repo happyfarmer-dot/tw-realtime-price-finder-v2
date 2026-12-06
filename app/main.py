@@ -13,10 +13,10 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.adapters import get_all_adapters
-from app.adapters.base import playwright_pool
+from app.adapters.base import http_pool, playwright_pool
 from app.db.cache import price_db
 from app.engine.aggregator import aggregator
-from app.models import PriceHistoryPoint, SearchResponse, StoreStatus
+from app.models import PriceHistoryPoint, ProductItem, SearchResponse, StoreStatus
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,18 +31,19 @@ FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await price_db.init_db()
-    logger.info("TW-RealTime-Price-Finder initialized (SQLite cache ready)")
+    logger.info("TW-RealTime-Price-Finder initialized (SQLite cache & HTTP pool ready)")
     try:
         yield
     finally:
+        await http_pool.close()
         await playwright_pool.close()
-        logger.info("Playwright pool closed cleanly")
+        logger.info("HTTP pool and Playwright pool closed cleanly")
 
 
 app = FastAPI(
     title="TW-RealTime-Price-Finder 台灣即時商品比價系統",
     description="高併發即時比價與單位成本自動換算引擎",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -65,7 +66,7 @@ async def serve_index():
 
 @app.get("/api/health")
 async def health_check() -> dict:
-    return {"status": "ok", "service": "TW-RealTime-Price-Finder"}
+    return {"status": "ok", "service": "TW-RealTime-Price-Finder", "version": "2.0.0"}
 
 
 @app.get("/api/stores")
@@ -85,7 +86,7 @@ async def list_stores() -> list[dict]:
 @app.get("/api/search", response_model=SearchResponse)
 async def api_search(
     q: str = Query(..., min_length=1, max_length=80, description="商品搜尋關鍵字"),
-    sort: str = Query("unit", pattern="^(unit|total)$", description="排序模式：unit=單位單價最低，total=總價最低"),
+    sort: str = Query("unit", pattern="^(unit|total|relevance)$", description="排序模式：unit=單位單價最低，total=總價最低，relevance=綜合相關度"),
     category: str = Query("all", pattern="^(all|hypermarket|ecommerce)$", description="通路分類篩選"),
     refresh: bool = Query(False, description="是否略過 15 分鐘快取強制即時抓取"),
 ) -> SearchResponse:
@@ -100,17 +101,27 @@ async def api_search(
 @app.get("/api/search/stream")
 async def api_search_stream(
     q: str = Query(..., min_length=1, max_length=80),
-    sort: str = Query("unit", pattern="^(unit|total)$"),
+    sort: str = Query("unit", pattern="^(unit|total|relevance)$"),
     category: str = Query("all", pattern="^(all|hypermarket|ecommerce)$"),
     refresh: bool = Query(False),
 ) -> StreamingResponse:
-    """SSE 即時串流推播各通路查詢燈號與最終排序結果。"""
+    """SSE 即時串流推播：各通路狀態、每批商品即時合入（items_batch）與最終完整結果。"""
 
     async def event_generator() -> AsyncGenerator[str, None]:
         queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
 
         async def on_progress(status: StoreStatus) -> None:
             await queue.put(("store_status", status.model_dump_json()))
+
+        async def on_items(store_id: str, batch: list[ProductItem]) -> None:
+            payload = json.dumps(
+                {
+                    "store_id": store_id,
+                    "items": [it.model_dump() for it in batch],
+                },
+                ensure_ascii=False,
+            )
+            await queue.put(("items_batch", payload))
 
         async def run_job() -> None:
             try:
@@ -120,6 +131,7 @@ async def api_search_stream(
                     category=category,
                     force_refresh=refresh,
                     on_progress=on_progress,
+                    on_items=on_items,
                 )
                 await queue.put(("result", resp.model_dump_json()))
             except Exception as exc:
@@ -172,12 +184,21 @@ async def ws_search(websocket: WebSocket) -> None:
             async def on_progress(status: StoreStatus) -> None:
                 await websocket.send_json({"type": "store_status", "data": status.model_dump()})
 
+            async def on_items(store_id: str, batch: list[ProductItem]) -> None:
+                await websocket.send_json(
+                    {
+                        "type": "items_batch",
+                        "data": {"store_id": store_id, "items": [it.model_dump() for it in batch]},
+                    }
+                )
+
             resp = await aggregator.search(
                 keyword=q,
                 sort_mode=sort_mode,
                 category=category,
                 force_refresh=refresh,
                 on_progress=on_progress,
+                on_items=on_items,
             )
             await websocket.send_json({"type": "result", "data": resp.model_dump()})
     except WebSocketDisconnect:

@@ -10,7 +10,7 @@ import ssl
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import httpx
@@ -20,7 +20,9 @@ from app.models import ProductItem, SourceMode, StoreCategory, StoreStatus
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT_SECONDS = 6.0
+DEFAULT_TIMEOUT_SECONDS = 10.0
+
+BatchCallback = Callable[[list[ProductItem]], Awaitable[None]]
 
 USER_AGENTS: tuple[str, ...] = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -40,7 +42,7 @@ SOURCE_LABELS: dict[SourceMode, str] = {
     SourceMode.LIVE_DIRECT: "直連即時",
     SourceMode.AGGREGATED_FALLBACK: "聚合索引",
     SourceMode.RATE_LIMITED: "通路暫時受限",
-    SourceMode.TIMEOUT: "通路暫時受限",
+    SourceMode.TIMEOUT: "查詢逾時",
     SourceMode.ERROR: "通路暫時受限",
 }
 
@@ -61,15 +63,7 @@ def random_headers(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
     return headers
 
 
-def create_http_client(
-    timeout: float = 4.5,
-    http2: bool = True,
-    extra_headers: Optional[dict[str, str]] = None,
-) -> httpx.AsyncClient:
-    """
-    建立兼容系統 Proxy 與自訂 CA 的高併發 httpx.AsyncClient。
-    避開部分環境 NO_PROXY 含裸 ::1 造成 httpx URLPattern 解析失敗的問題。
-    """
+def _build_ssl_and_proxy() -> tuple[Optional[str], bool | ssl.SSLContext]:
     proxy = (
         os.environ.get("HTTPS_PROXY")
         or os.environ.get("https_proxy")
@@ -80,13 +74,61 @@ def create_http_client(
     verify: bool | ssl.SSLContext = True
     if cafile and os.path.exists(cafile):
         verify = ssl.create_default_context(cafile=cafile)
+    return (proxy or None), verify
 
+
+class SharedHttpPool:
+    """全域共享的 httpx.AsyncClient 連線池，複用 TCP/TLS 連線大幅降低延遲。"""
+
+    def __init__(self) -> None:
+        self._client: Optional[httpx.AsyncClient] = None
+        self._lock = asyncio.Lock()
+
+    async def get_client(self) -> httpx.AsyncClient:
+        if self._client is not None and not self._client.is_closed:
+            return self._client
+        async with self._lock:
+            if self._client is not None and not self._client.is_closed:
+                return self._client
+            proxy, verify = _build_ssl_and_proxy()
+            self._client = httpx.AsyncClient(
+                headers=random_headers(),
+                follow_redirects=True,
+                timeout=httpx.Timeout(6.0, connect=2.5),
+                limits=httpx.Limits(max_connections=80, max_keepalive_connections=30),
+                http2=True,
+                proxy=proxy,
+                trust_env=False,
+                verify=verify,
+            )
+            return self._client
+
+    async def close(self) -> None:
+        async with self._lock:
+            if self._client is not None and not self._client.is_closed:
+                try:
+                    await self._client.aclose()
+                except Exception:
+                    pass
+            self._client = None
+
+
+http_pool = SharedHttpPool()
+
+
+def create_http_client(
+    timeout: float = 4.5,
+    http2: bool = True,
+    extra_headers: Optional[dict[str, str]] = None,
+) -> httpx.AsyncClient:
+    """建立獨立的 httpx.AsyncClient（相容舊呼叫端）。"""
+    proxy, verify = _build_ssl_and_proxy()
     return httpx.AsyncClient(
         headers=random_headers(extra_headers),
         follow_redirects=True,
         timeout=httpx.Timeout(timeout, connect=min(2.5, timeout)),
         http2=http2,
-        proxy=proxy or None,
+        proxy=proxy,
         trust_env=False,
         verify=verify,
     )
@@ -154,7 +196,7 @@ class PlaywrightPool:
             await page.route(
                 "**/*",
                 lambda route: route.abort()
-                if route.request.resource_type in ("font", "media")
+                if route.request.resource_type in ("font", "media", "image")
                 else route.continue_(),
             )
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
@@ -232,21 +274,40 @@ class BaseStoreAdapter(ABC):
         self._last_message = message
 
     @abstractmethod
-    async def search(self, keyword: str) -> list[ProductItem]:
-        """搜尋指定關鍵字並回傳商品清單。"""
+    async def search(
+        self,
+        keyword: str,
+        on_batch: Optional[BatchCallback] = None,
+    ) -> list[ProductItem]:
+        """搜尋指定關鍵字並回傳商品清單，支援透過 on_batch 分批即時推播。"""
         raise NotImplementedError
 
-    async def safe_search(self, keyword: str) -> AdapterResult:
+    async def safe_search(
+        self,
+        keyword: str,
+        on_batch: Optional[BatchCallback] = None,
+    ) -> AdapterResult:
         """
-        執行單一通路搜尋並嚴格套用 6 秒超時保護。
-        任何網路錯誤、WAF 阻擋或超時皆捕捉並回傳空陣列與狀態標記，確保不拖垮整體服務。
+        執行單一通路搜尋並套用超時保護。
+        若在逾時前已透過 on_batch 收到部分商品，則保留已抓到的商品而非丟棄。
         """
         self._last_source_mode = SourceMode.LIVE_DIRECT
         self._last_message = None
         started = time.perf_counter()
+        collected: list[ProductItem] = []
+
+        async def _wrapped_batch(batch: list[ProductItem]) -> None:
+            if not batch:
+                return
+            collected.extend(batch)
+            if on_batch is not None:
+                await on_batch(batch)
 
         try:
-            items = await asyncio.wait_for(self.search(keyword), timeout=self.timeout_seconds)
+            items = await asyncio.wait_for(
+                self.search(keyword, on_batch=_wrapped_batch),
+                timeout=self.timeout_seconds,
+            )
             elapsed_ms = int((time.perf_counter() - started) * 1000)
 
             mode = self._last_source_mode
@@ -274,7 +335,20 @@ class BaseStoreAdapter(ABC):
             )
         except asyncio.TimeoutError:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            logger.warning("[%s] 搜尋超時 (>%.1fs): %s", self.store_id, self.timeout_seconds, keyword)
+            logger.warning("[%s] 搜尋超時 (>%.1fs): %s (已收集 %d 筆)", self.store_id, self.timeout_seconds, keyword, len(collected))
+            if collected:
+                mode = self._last_source_mode
+                status = "fallback" if mode == SourceMode.AGGREGATED_FALLBACK else "success"
+                return AdapterResult(
+                    store_id=self.store_id,
+                    store_name=self.store_name,
+                    store_category=self.store_category,
+                    items=collected,
+                    source_mode=mode,
+                    status=status,
+                    elapsed_ms=elapsed_ms,
+                    message=f"部分頁數逾時，已保留 {len(collected)} 筆商品",
+                )
             return AdapterResult(
                 store_id=self.store_id,
                 store_name=self.store_name,
@@ -288,6 +362,17 @@ class BaseStoreAdapter(ABC):
         except Exception as exc:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             logger.warning("[%s] 搜尋發生例外 (%s): %s", self.store_id, type(exc).__name__, exc)
+            if collected:
+                return AdapterResult(
+                    store_id=self.store_id,
+                    store_name=self.store_name,
+                    store_category=self.store_category,
+                    items=collected,
+                    source_mode=self._last_source_mode,
+                    status="success",
+                    elapsed_ms=elapsed_ms,
+                    message=f"已取得 {len(collected)} 筆商品",
+                )
             return AdapterResult(
                 store_id=self.store_id,
                 store_name=self.store_name,
@@ -317,24 +402,24 @@ def extract_price_number(raw: object) -> Optional[float]:
 
 class AggregatorIndexCache:
     """
-    對台灣公開比價索引（Feebee 飛比 / BigGo）進行短暫請求合併與快取（TTL 30 秒），
-    避免同一輪多通路備援同時重複抓取相同搜尋頁。
+    對台灣公開比價索引（Feebee 飛比 / BigGo）進行多頁併發抓取、請求合併與短暫快取（TTL 45 秒），
+    避免同一輪多通路同時重複抓取相同頁面。
     """
 
     def __init__(self) -> None:
         self._inflight: dict[str, asyncio.Task[list[dict]]] = {}
         self._cache: dict[str, tuple[float, list[dict]]] = {}
 
-    async def fetch_feebee(self, keyword: str, timeout: float = 4.2) -> list[dict]:
-        key = f"feebee:{keyword}"
+    async def fetch_feebee_page(self, keyword: str, page: int = 1, timeout: float = 4.2) -> list[dict]:
+        key = f"feebee:{keyword}:p{page}"
         now = time.monotonic()
         cached = self._cache.get(key)
-        if cached and (now - cached[0]) < 30.0:
+        if cached and (now - cached[0]) < 45.0:
             return cached[1]
 
         task = self._inflight.get(key)
         if task is None:
-            task = asyncio.create_task(self._do_fetch_feebee(keyword, timeout))
+            task = asyncio.create_task(self._do_fetch_feebee(keyword, page, timeout))
             self._inflight[key] = task
 
         try:
@@ -346,57 +431,67 @@ class AggregatorIndexCache:
             if self._inflight.get(key) is task:
                 self._inflight.pop(key, None)
 
-    async def _do_fetch_feebee(self, keyword: str, timeout: float) -> list[dict]:
+    async def fetch_feebee(self, keyword: str, timeout: float = 4.2, pages: int = 1) -> list[dict]:
+        if pages <= 1:
+            return await self.fetch_feebee_page(keyword, page=1, timeout=timeout)
+        results = await asyncio.gather(
+            *[self.fetch_feebee_page(keyword, page=p, timeout=timeout) for p in range(1, pages + 1)]
+        )
+        return [row for batch in results for row in batch]
+
+    async def _do_fetch_feebee(self, keyword: str, page: int, timeout: float) -> list[dict]:
         url = f"https://feebee.com.tw/s/{quote(keyword)}/"
+        if page > 1:
+            url += f"?page={page}"
         try:
-            async with create_http_client(timeout=timeout) as client:
-                resp = await client.get(url)
-                if resp.status_code != 200:
-                    return []
-                soup = BeautifulSoup(resp.text, "lxml")
-                results: list[dict] = []
-                for li in soup.select("li.js-item-container"):
-                    title = (li.get("data-title") or "").strip()
-                    price = extract_price_number(li.get("data-price"))
-                    provider = (li.get("data-provider") or "").strip().lower()
-                    store = (li.get("data-store") or "").strip()
-                    rd_url = (li.get("data-url") or "").strip()
-                    item_id = (li.get("data-id") or "").strip()
+            client = await http_pool.get_client()
+            resp = await client.get(url, headers=random_headers(), timeout=timeout)
+            if resp.status_code != 200:
+                return []
+            soup = BeautifulSoup(resp.text, "lxml")
+            results: list[dict] = []
+            for li in soup.select("li.js-item-container"):
+                title = (li.get("data-title") or "").strip()
+                price = extract_price_number(li.get("data-price"))
+                provider = (li.get("data-provider") or "").strip().lower()
+                store = (li.get("data-store") or "").strip()
+                rd_url = (li.get("data-url") or "").strip()
+                item_id = (li.get("data-id") or "").strip()
 
-                    img = li.select_one("img")
-                    img_url = None
-                    if img:
-                        img_url = img.get("data-src") or img.get("src")
-                        if img_url and img_url.startswith("//"):
-                            img_url = "https:" + img_url
+                img = li.select_one("img")
+                img_url = None
+                if img:
+                    img_url = img.get("data-src") or img.get("src")
+                    if img_url and img_url.startswith("//"):
+                        img_url = "https:" + img_url
 
-                    if title and price and rd_url:
-                        results.append(
-                            {
-                                "id": item_id or stable_id("fb", rd_url),
-                                "title": title,
-                                "price": price,
-                                "provider": provider,
-                                "store": store,
-                                "url": rd_url,
-                                "image_url": img_url,
-                            }
-                        )
-                return results
+                if title and price and rd_url:
+                    results.append(
+                        {
+                            "id": item_id or stable_id("fb", rd_url),
+                            "title": title,
+                            "price": price,
+                            "provider": provider,
+                            "store": store,
+                            "url": rd_url,
+                            "image_url": img_url,
+                        }
+                    )
+            return results
         except Exception as exc:
-            logger.debug("Feebee fetch failed for %s: %s", keyword, exc)
+            logger.debug("Feebee fetch failed for %s p%d: %s", keyword, page, exc)
             return []
 
-    async def fetch_biggo(self, query: str, timeout: float = 4.2) -> list[dict]:
-        key = f"biggo:{query}"
+    async def fetch_biggo_page(self, query: str, page: int = 1, timeout: float = 4.2) -> list[dict]:
+        key = f"biggo:{query}:p{page}"
         now = time.monotonic()
         cached = self._cache.get(key)
-        if cached and (now - cached[0]) < 30.0:
+        if cached and (now - cached[0]) < 45.0:
             return cached[1]
 
         task = self._inflight.get(key)
         if task is None:
-            task = asyncio.create_task(self._do_fetch_biggo(query, timeout))
+            task = asyncio.create_task(self._do_fetch_biggo(query, page, timeout))
             self._inflight[key] = task
 
         try:
@@ -408,61 +503,71 @@ class AggregatorIndexCache:
             if self._inflight.get(key) is task:
                 self._inflight.pop(key, None)
 
-    async def _do_fetch_biggo(self, query: str, timeout: float) -> list[dict]:
+    async def fetch_biggo(self, query: str, timeout: float = 4.2, pages: int = 1) -> list[dict]:
+        if pages <= 1:
+            return await self.fetch_biggo_page(query, page=1, timeout=timeout)
+        results = await asyncio.gather(
+            *[self.fetch_biggo_page(query, page=p, timeout=timeout) for p in range(1, pages + 1)]
+        )
+        return [row for batch in results for row in batch]
+
+    async def _do_fetch_biggo(self, query: str, page: int, timeout: float) -> list[dict]:
         url = f"https://biggo.com.tw/s/{quote(query)}/"
+        if page > 1:
+            url += f"?p={page}"
         try:
-            async with create_http_client(timeout=timeout) as client:
-                resp = await client.get(url)
-                if resp.status_code != 200:
-                    return []
-                soup = BeautifulSoup(resp.text, "lxml")
-                results: list[dict] = []
-                for row in soup.select('[class*="ProductItemListPC_product-row"]'):
-                    title_a = row.select_one('[class*="product-title"] a')
-                    if not title_a:
-                        continue
-                    title = (title_a.get("title") or title_a.get_text(strip=True)).strip()
-                    href = title_a.get("href") or ""
+            client = await http_pool.get_client()
+            resp = await client.get(url, headers=random_headers(), timeout=timeout)
+            if resp.status_code != 200:
+                return []
+            soup = BeautifulSoup(resp.text, "lxml")
+            results: list[dict] = []
+            for row in soup.select('[class*="ProductItemListPC_product-row"]'):
+                title_a = row.select_one('[class*="product-title"] a')
+                if not title_a:
+                    continue
+                title = (title_a.get("title") or title_a.get_text(strip=True)).strip()
+                href = title_a.get("href") or ""
 
-                    store_code = ""
-                    target_url = f"https://biggo.com.tw{href}" if href.startswith("/") else href
-                    if href:
-                        parsed = urlparse(href)
-                        qs = parse_qs(parsed.query)
-                        store_code = (qs.get("i") or [""])[0]
-                        purl = (qs.get("purl") or [""])[0]
-                        if purl and purl.startswith(("http://", "https://")):
-                            target_url = unquote(purl)
+                store_code = ""
+                target_url = f"https://biggo.com.tw{href}" if href.startswith("/") else href
+                if href:
+                    parsed = urlparse(href)
+                    qs = parse_qs(parsed.query)
+                    store_code = (qs.get("i") or [""])[0]
+                    purl = (qs.get("purl") or [""])[0]
+                    if purl and purl.startswith(("http://", "https://")):
+                        target_url = unquote(purl)
 
-                    price_el = row.select_one('[class*="product-price"]')
-                    price = extract_price_number(price_el.get_text(" ", strip=True) if price_el else "")
+                price_el = row.select_one('[class*="product-price"]')
+                price = extract_price_number(price_el.get_text(" ", strip=True) if price_el else "")
 
-                    store_el = row.select_one('[class*="StoreName_store"]')
-                    store_name = store_el.get_text(" ", strip=True) if store_el else ""
-                    if not store_code and store_el and store_el.get("href"):
-                        qs2 = parse_qs(urlparse(store_el["href"]).query)
-                        store_code = (qs2.get("i") or [""])[0]
+                store_el = row.select_one('[class*="StoreName_store"]')
+                store_name = store_el.get_text(" ", strip=True) if store_el else ""
+                if not store_code and store_el and store_el.get("href"):
+                    qs2 = parse_qs(urlparse(store_el["href"]).query)
+                    store_code = (qs2.get("i") or [""])[0]
 
-                    img = row.select_one('[class*="product-img-wrap"] img')
-                    img_url = img.get("src") if img else None
-                    if img_url and img_url.startswith("data:"):
-                        img_url = None
+                img = row.select_one('[class*="product-img-wrap"] img')
+                img_url = img.get("src") if img else None
+                if img_url and img_url.startswith("data:"):
+                    img_url = None
 
-                    if title and price and target_url:
-                        results.append(
-                            {
-                                "id": stable_id(f"bg_{store_code or 'tw'}", target_url),
-                                "title": title,
-                                "price": price,
-                                "store_code": store_code,
-                                "store": store_name,
-                                "url": target_url,
-                                "image_url": img_url,
-                            }
-                        )
-                return results
+                if title and price and target_url:
+                    results.append(
+                        {
+                            "id": stable_id(f"bg_{store_code or 'tw'}", target_url),
+                            "title": title,
+                            "price": price,
+                            "store_code": store_code,
+                            "store": store_name,
+                            "url": target_url,
+                            "image_url": img_url,
+                        }
+                    )
+            return results
         except Exception as exc:
-            logger.debug("BigGo fetch failed for %s: %s", query, exc)
+            logger.debug("BigGo fetch failed for %s p%d: %s", query, page, exc)
             return []
 
 
