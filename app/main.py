@@ -60,8 +60,22 @@ if os.path.isdir(FRONTEND_DIR):
 
 @app.get("/", include_in_schema=False)
 async def serve_index():
-    index_path = os.path.join(FRONTEND_DIR, "index.html")
-    return FileResponse(index_path)
+    return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+
+
+@app.get("/styles.css", include_in_schema=False)
+async def serve_styles():
+    return FileResponse(os.path.join(FRONTEND_DIR, "styles.css"))
+
+
+@app.get("/app.js", include_in_schema=False)
+async def serve_app_js():
+    return FileResponse(os.path.join(FRONTEND_DIR, "app.js"))
+
+
+@app.get("/browser-engine.js", include_in_schema=False)
+async def serve_browser_engine_js():
+    return FileResponse(os.path.join(FRONTEND_DIR, "browser-engine.js"))
 
 
 @app.get("/api/health")

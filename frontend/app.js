@@ -408,12 +408,6 @@
     if (!q) return;
 
     $('errorBanner').classList.add('hidden');
-    if (state.isStaticHost && !state.apiBase) {
-      openDrawer('settingsDrawer');
-      showError('純靜態網頁無法直接執行爬蟲，請先設定後端 API 位址。');
-      return;
-    }
-
     saveRecent(q);
 
     if (state.activeEventSource) {
@@ -440,6 +434,40 @@
     $('productGrid').innerHTML = '';
     $('loadMoreWrap').classList.add('hidden');
     $('headerStatusPill').classList.add('hidden');
+
+    // Pure GitHub Pages / Static Host Mode -> use browser-native engine
+    if (state.isStaticHost && !state.apiBase && window.BrowserPriceEngine) {
+      window.BrowserPriceEngine.search(q, {
+        forceRefresh,
+        onStoreStatus: (st) => {
+          const idx = state.stores.findIndex((s) => s.store_id === st.store_id);
+          if (idx >= 0) state.stores[idx] = st;
+          else state.stores.push(st);
+          scheduleRender();
+        },
+        onItemsBatch: (_storeId, batch) => {
+          if (mergeItems(batch) > 0) scheduleRender();
+        },
+      })
+        .then((data) => {
+          state.allItems = data.items || [];
+          state.seenKeys = new Set(state.allItems.map((it) => `${it.store_id}:${it.id}:${Math.round(it.price)}`));
+          if (Array.isArray(data.stores) && data.stores.length) state.stores = data.stores;
+          state.cached = !!data.cached;
+          state.elapsedMs = data.elapsed_ms;
+          state.historyPoints = window.BrowserPriceEngine.getLocalHistory(q);
+          updateHeaderStatus();
+          renderStoreStrip();
+          renderResults();
+        })
+        .catch(() => {
+          showError('瀏覽器端比價代理暫時忙碌，請稍後重試或於右上角設定自訂後端位址。');
+        })
+        .finally(() => {
+          setLoadingUI(false);
+        });
+      return;
+    }
 
     const params = new URLSearchParams({
       q,
