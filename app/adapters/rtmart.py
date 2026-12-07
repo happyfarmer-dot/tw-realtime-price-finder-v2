@@ -8,11 +8,14 @@ from app.engine.unit_parser import parse_unit_info
 from app.models import ProductItem, SourceMode, StoreCategory
 
 
+from app.adapters.tw_physical import is_c2c_or_reseller
+
+
 class RtmartAdapter(BaseStoreAdapter):
     """
     大潤發（現已整合更名為「大全聯」）適配器：
-    直接透過 BigGo 多頁併發查詢「大全聯」與「大潤發」商品索引，
-    免除已下線網域的無效連線等待並提升筆數。
+    直接透過 BigGo 多頁併發查詢「大全聯」與「大潤發」官方商品索引，
+    並嚴格排除蝦皮／拍賣等私人代購賣場。
     """
 
     store_id = "rtmart"
@@ -34,13 +37,13 @@ class RtmartAdapter(BaseStoreAdapter):
             rows = await aggregator_index.fetch_biggo_page(query_prefix, page=page, timeout=4.0)
             batch: list[ProductItem] = []
             for row in rows:
+                if is_c2c_or_reseller(row):
+                    continue
                 store_text = row.get("store", "")
                 code = row.get("store_code", "")
                 if not (
                     "大潤發" in store_text
                     or "大全聯" in store_text
-                    or "大潤發" in row["title"]
-                    or "大全聯" in row["title"]
                     or (query_prefix.startswith("大全聯") and code == "tw_ec_pxmart")
                 ):
                     continue
