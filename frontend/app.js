@@ -74,6 +74,9 @@
     } else {
       state.apiBase = (localStorage.getItem(STORAGE_API_BASE) || '').trim().replace(/\/+$/, '');
     }
+    state.apiMode =
+      localStorage.getItem('tw_price_finder_api_mode_v1') ||
+      (/\.workers\.dev$/i.test(state.apiBase) ? 'proxy' : 'backend');
     $('inputApiBase').value = state.apiBase;
 
     // Pinned & Recent
@@ -275,10 +278,15 @@
     try {
       const res = await fetch(`${candidate}/api/health`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const info = await res.json().catch(() => ({}));
       state.apiBase = candidate;
+      state.apiMode = info.mode === 'proxy' || /\.workers\.dev$/i.test(candidate) ? 'proxy' : 'backend';
       $('inputApiBase').value = candidate;
       localStorage.setItem(STORAGE_API_BASE, candidate);
-      $('apiStatusMsg').textContent = '連線成功，已儲存！';
+      localStorage.setItem('tw_price_finder_api_mode_v1', state.apiMode);
+      $('apiStatusMsg').textContent = state.apiMode === 'proxy'
+        ? 'Cloudflare Worker 代理連線成功，已儲存！'
+        : '後端服務連線成功，已儲存！';
       setTimeout(() => closeDrawer('settingsDrawer'), 600);
     } catch {
       $('apiStatusMsg').textContent = `無法連線至 ${candidate}/api/health，請確認服務已啟動。`;
@@ -435,10 +443,14 @@
     $('loadMoreWrap').classList.add('hidden');
     $('headerStatusPill').classList.add('hidden');
 
-    // Pure GitHub Pages / Static Host Mode -> use browser-native engine
-    if (state.isStaticHost && !state.apiBase && window.BrowserPriceEngine) {
+    // Pure GitHub Pages or Cloudflare Worker Proxy Mode -> use browser-native engine
+    const useBrowserEngine =
+      window.BrowserPriceEngine &&
+      ((state.isStaticHost && !state.apiBase) || (state.apiBase && state.apiMode === 'proxy'));
+    if (useBrowserEngine) {
       window.BrowserPriceEngine.search(q, {
         forceRefresh,
+        proxyBase: state.apiMode === 'proxy' ? state.apiBase : '',
         onStoreStatus: (st) => {
           const idx = state.stores.findIndex((s) => s.store_id === st.store_id);
           if (idx >= 0) state.stores[idx] = st;

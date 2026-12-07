@@ -290,7 +290,13 @@
     }
   }
 
-  async function fetchViaProxy(targetUrl, timeoutMs = 5500) {
+  let activeProxyBase = '';
+
+  async function fetchViaProxy(targetUrl, timeoutMs = 6500) {
+    if (activeProxyBase) {
+      const workerUrl = `${activeProxyBase.replace(/\/+$/, '')}/proxy?url=${encodeURIComponent(targetUrl)}`;
+      return await fetchWithTimeout(workerUrl, timeoutMs);
+    }
     let lastErr = null;
     for (const buildProxy of CORS_PROXIES) {
       try {
