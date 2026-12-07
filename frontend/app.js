@@ -16,6 +16,7 @@
     cached: false,
     elapsedMs: null,
     sortMode: 'unit', // unit | total | relevance
+    channelType: 'all', // all | hypermarket | ecommerce
     onlyInStock: false,
     onlyParsed: false,
     selectedStores: new Set(), // empty = all stores
@@ -154,6 +155,18 @@
 
     $('btnCloseError').addEventListener('click', () => {
       $('errorBanner').classList.add('hidden');
+    });
+
+    // Channel type toggle (全部 / 實體賣場 / 線上通路)
+    document.querySelectorAll('.channel-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.channelType = btn.dataset.channel;
+        state.selectedStores.clear();
+        document.querySelectorAll('.channel-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        state.visibleLimit = PAGE_SIZE;
+        renderStoreStrip();
+        renderResults();
+      });
     });
 
     // Sort buttons
@@ -613,6 +626,9 @@
   function getFilteredAndSortedItems() {
     let list = state.allItems.slice();
 
+    if (state.channelType !== 'all') {
+      list = list.filter((it) => it.store_category === state.channelType);
+    }
     if (state.selectedStores.size > 0) {
       list = list.filter((it) => state.selectedStores.has(it.store_id));
     }
@@ -679,15 +695,32 @@
   // ---------- Rendering ----------
   function renderStoreStrip() {
     const strip = $('storeStrip');
+    const visibleStores =
+      state.channelType === 'all'
+        ? state.stores
+        : state.stores.filter((s) => s.store_category === state.channelType);
+
+    const catItemsCount =
+      state.channelType === 'all'
+        ? state.allItems.length
+        : state.allItems.filter((it) => it.store_category === state.channelType).length;
+
+    const hintEl = $('channelHint');
+    if (hintEl) {
+      const labelMap = { all: '全台實體＋線上', hypermarket: '僅顯示實體賣場', ecommerce: '僅顯示線上電商' };
+      hintEl.textContent = `${labelMap[state.channelType] || ''}（${visibleStores.length} 通路）`;
+    }
+
     const allActive = state.selectedStores.size === 0;
+    const allLabel = state.channelType === 'hypermarket' ? '全部實體' : state.channelType === 'ecommerce' ? '全部線上' : '全部';
     let html = `
       <button type="button" class="store-pill ${allActive ? 'active' : ''}" data-store="all">
-        <span>全部通路</span>
-        <span class="store-count tabular-nums">${state.allItems.length}</span>
+        <span>${allLabel}</span>
+        <span class="store-count tabular-nums">${catItemsCount}</span>
       </button>
     `;
 
-    for (const st of state.stores) {
+    for (const st of visibleStores) {
       const active = state.selectedStores.has(st.store_id);
       let dotClass = 'blocked';
       if (st.status === 'pending') dotClass = 'pending';

@@ -109,8 +109,16 @@
       <button id="btnCloseError" type="button" class="chip-remove" aria-label="關閉">×</button>
     </div>
 
-    <!-- Single-Row 7-Store Live Progress & Multi-Select Filter Strip -->
+    <!-- Channel Type Toggle (Physical vs Online) + Store Progress & Multi-Select Strip -->
     <section id="storeStripWrap" class="store-strip-wrap hidden">
+      <div class="channel-bar">
+        <div class="segment-control" role="tablist" aria-label="通路類型">
+          <button type="button" class="channel-btn active" data-channel="all">全部通路</button>
+          <button type="button" class="channel-btn" data-channel="hypermarket">實體賣場</button>
+          <button type="button" class="channel-btn" data-channel="ecommerce">線上通路</button>
+        </div>
+        <span id="channelHint" class="channel-hint"></span>
+      </div>
       <div id="storeStrip" class="store-strip"></div>
     </section>
 
