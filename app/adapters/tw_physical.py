@@ -216,17 +216,100 @@ class _PhysicalIndexAdapter(BaseStoreAdapter):
         return []
 
 
-class CostcoAdapter(_PhysicalIndexAdapter):
+class CostcoAdapter(BaseStoreAdapter):
     store_id = "costco"
     store_name = "好市多 Costco"
+    store_category = StoreCategory.HYPERMARKET
+    timeout_seconds = 8.5
     free_shipping_threshold = None
-    default_shipping_note = "好市多線上購物（僅收錄官方賣場，排除私人代購）"
-    feebee_providers = ("costco",)
-    official_domains = ("costco.com.tw",)
-    store_keywords = ("好市多線上購物", "costco好市多", "costco")
-    biggo_prefixes = ("好市多",)
-    feebee_prefixes = ("好市多",)
-    promo_label = "好市多官方線上（聚合索引）"
+    default_shipping_note = "好市多官方線上購物（價格多含運費，實體賣場通常更便宜）"
+    API_URL = "https://www.costco.com.tw/rest/v2/taiwan/products/search"
+    BASE_HOST = "https://www.costco.com.tw"
+
+    async def search(
+        self,
+        keyword: str,
+        on_batch: Optional[BatchCallback] = None,
+    ) -> list[ProductItem]:
+        from app.adapters.base import extract_price_number, http_pool, random_headers
+
+        client = await http_pool.get_client()
+        all_items: list[ProductItem] = []
+        seen: set[str] = set()
+
+        async def _fetch_page(page: int) -> None:
+            params = {
+                "fields": "FULL",
+                "query": keyword,
+                "currentPage": page,
+                "pageSize": 48,
+                "lang": "zh_TW",
+                "curr": "TWD",
+            }
+            try:
+                resp = await client.get(self.API_URL, params=params, headers=random_headers(), timeout=4.5)
+                if resp.status_code != 200:
+                    return
+                data = resp.json()
+            except Exception:
+                return
+
+            batch: list[ProductItem] = []
+            for p in data.get("products") or []:
+                code = str(p.get("code") or "").strip()
+                title = str(p.get("name") or "").strip()
+                price = extract_price_number((p.get("price") or {}).get("value"))
+                if not code or code in seen or not title or not price:
+                    continue
+                seen.add(code)
+
+                base_p = extract_price_number((p.get("basePrice") or {}).get("value"))
+                orig = base_p if (base_p and base_p > price) else None
+                href = str(p.get("url") or "").strip()
+                prod_url = f"{self.BASE_HOST}{href}" if href.startswith("/") else (href or self.BASE_HOST)
+
+                img_url = None
+                imgs = p.get("images") or []
+                if imgs and isinstance(imgs, list):
+                    raw_img = imgs[0].get("url") or ""
+                    if raw_img:
+                        img_url = f"{self.BASE_HOST}{raw_img}" if raw_img.startswith("/") else raw_img
+
+                stock_status = str((p.get("stock") or {}).get("stockLevelStatus") or "inStock").lower()
+                in_stock = stock_status != "outofstock"
+                spec = parse_unit_info(title, price)
+                batch.append(
+                    ProductItem(
+                        id=f"costco_{code}",
+                        title=title,
+                        price=price,
+                        original_price=orig,
+                        store_id=self.store_id,
+                        store_name=self.store_name,
+                        store_category=self.store_category,
+                        source_mode=SourceMode.LIVE_DIRECT,
+                        url=prod_url,
+                        image_url=img_url,
+                        in_stock=in_stock,
+                        promo_text="好市多官方線上直連",
+                        shipping_note=self.default_shipping_note,
+                        free_shipping_threshold=self.free_shipping_threshold,
+                        unit_spec=spec,
+                        unit_price=spec.unit_price if spec else None,
+                        unit_label=spec.unit_label if spec else None,
+                    )
+                )
+            if batch:
+                all_items.extend(batch)
+                if on_batch is not None:
+                    await on_batch(batch)
+
+        await asyncio.gather(_fetch_page(0), _fetch_page(1))
+        if all_items:
+            self._set_run_meta(SourceMode.LIVE_DIRECT, f"取得 {len(all_items)} 筆好市多官方商品")
+            return all_items
+        self._set_run_meta(SourceMode.LIVE_DIRECT, "好市多官方查無此商品")
+        return []
 
 
 class PoyaAdapter(_PhysicalIndexAdapter):
@@ -242,17 +325,105 @@ class PoyaAdapter(_PhysicalIndexAdapter):
     promo_label = "寶雅官方線上買（聚合索引）"
 
 
-class WatsonsAdapter(_PhysicalIndexAdapter):
+class WatsonsAdapter(BaseStoreAdapter):
     store_id = "watsons"
     store_name = "屈臣氏"
+    store_category = StoreCategory.HYPERMARKET
+    timeout_seconds = 8.5
     free_shipping_threshold = 450
     default_shipping_note = "屈臣氏官方網購滿 $450 免運（門市快速取貨免運）"
-    feebee_providers = ("watsons",)
-    official_domains = ("watsons.com.tw",)
-    store_keywords = ("屈臣氏", "watsons")
-    biggo_prefixes = ("屈臣氏",)
-    feebee_prefixes = ("屈臣氏",)
-    promo_label = "屈臣氏官方藥妝（聚合索引）"
+    API_URL = "https://api.watsons.com.tw/api/v2/wtctw/products/search"
+    BASE_HOST = "https://www.watsons.com.tw"
+
+    async def search(
+        self,
+        keyword: str,
+        on_batch: Optional[BatchCallback] = None,
+    ) -> list[ProductItem]:
+        from app.adapters.base import extract_price_number, http_pool, random_headers
+
+        client = await http_pool.get_client()
+        all_items: list[ProductItem] = []
+        seen: set[str] = set()
+
+        async def _fetch_page(page: int) -> None:
+            params = {
+                "fields": "FULL",
+                "query": keyword,
+                "currentPage": page,
+                "pageSize": 48,
+                "lang": "zh_TW",
+                "curr": "TWD",
+            }
+            try:
+                resp = await client.get(self.API_URL, params=params, headers=random_headers(), timeout=4.5)
+                if resp.status_code != 200:
+                    return
+                data = resp.json()
+            except Exception:
+                return
+
+            batch: list[ProductItem] = []
+            for p in data.get("products") or []:
+                code = str(p.get("code") or "").strip()
+                title = str(p.get("name") or "").strip()
+                price = extract_price_number((p.get("price") or {}).get("value"))
+                if not code or code in seen or not title or not price:
+                    continue
+                seen.add(code)
+
+                base_p = extract_price_number((p.get("elabMarkDownPrice") or p.get("basePrice") or {}).get("value"))
+                orig = base_p if (base_p and base_p > price) else None
+                href = str(p.get("url") or "").strip()
+                prod_url = f"{self.BASE_HOST}{href}" if href.startswith("/") else (href or self.BASE_HOST)
+
+                img_url = None
+                imgs = p.get("images") or []
+                if imgs and isinstance(imgs, list):
+                    raw_img = imgs[0].get("url") or ""
+                    if raw_img:
+                        img_url = f"https://medias.watsons.com.tw{raw_img}" if raw_img.startswith("/") else raw_img
+
+                stock_status = str((p.get("stock") or {}).get("stockLevelStatus") or "inStock").lower()
+                in_stock = stock_status != "outofstock"
+                spec = parse_unit_info(title, price)
+                ship_note = (
+                    "已達屈臣氏 $450 免運門檻"
+                    if price >= 450
+                    else f"未滿 $450 免運（門市取貨免運）"
+                )
+                batch.append(
+                    ProductItem(
+                        id=f"watsons_{code}",
+                        title=title,
+                        price=price,
+                        original_price=orig,
+                        store_id=self.store_id,
+                        store_name=self.store_name,
+                        store_category=self.store_category,
+                        source_mode=SourceMode.LIVE_DIRECT,
+                        url=prod_url,
+                        image_url=img_url,
+                        in_stock=in_stock,
+                        promo_text="屈臣氏官方直連",
+                        shipping_note=ship_note,
+                        free_shipping_threshold=self.free_shipping_threshold,
+                        unit_spec=spec,
+                        unit_price=spec.unit_price if spec else None,
+                        unit_label=spec.unit_label if spec else None,
+                    )
+                )
+            if batch:
+                all_items.extend(batch)
+                if on_batch is not None:
+                    await on_batch(batch)
+
+        await asyncio.gather(_fetch_page(0), _fetch_page(1))
+        if all_items:
+            self._set_run_meta(SourceMode.LIVE_DIRECT, f"取得 {len(all_items)} 筆屈臣氏官方商品")
+            return all_items
+        self._set_run_meta(SourceMode.LIVE_DIRECT, "屈臣氏官方查無此商品")
+        return []
 
 
 class CosmedAdapter(_PhysicalIndexAdapter):
