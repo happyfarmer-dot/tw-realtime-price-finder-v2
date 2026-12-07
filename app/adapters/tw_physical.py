@@ -202,12 +202,9 @@ class _PhysicalIndexAdapter(BaseStoreAdapter):
         tasks = [
             _run_feebee(keyword, 1),
             _run_feebee(keyword, 2),
+            _run_biggo(keyword, 1),
+            _run_biggo(keyword, 2),
         ]
-        for pref in self.feebee_prefixes:
-            tasks.append(_run_feebee(f"{pref} {keyword}", 1))
-        for pref in self.biggo_prefixes:
-            tasks.append(_run_biggo(f"{pref} {keyword}", 1))
-            tasks.append(_run_biggo(f"{pref} {keyword}", 2))
 
         await asyncio.gather(*tasks)
 

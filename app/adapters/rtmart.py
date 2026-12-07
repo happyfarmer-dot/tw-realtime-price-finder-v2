@@ -79,10 +79,8 @@ class RtmartAdapter(BaseStoreAdapter):
                     await on_batch(batch)
 
         tasks = [
-            _run_biggo(f"大全聯 {keyword}", 1),
-            _run_biggo(f"大全聯 {keyword}", 2),
-            _run_biggo(f"大潤發 {keyword}", 1),
-            _run_biggo(f"大潤發 {keyword}", 2),
+            _run_biggo(keyword, 1),
+            _run_biggo(keyword, 2),
         ]
         await asyncio.gather(*tasks)
 

@@ -105,12 +105,10 @@ class PxmartAdapter(BaseStoreAdapter):
                     await on_batch(batch)
 
         tasks = [
-            _run_biggo(f"全聯 {keyword}", 1),
-            _run_biggo(f"全聯 {keyword}", 2),
-            _run_biggo(f"全聯 {keyword}", 3),
             _run_feebee(keyword, 1),
             _run_feebee(keyword, 2),
-            _run_feebee(f"全聯 {keyword}", 1),
+            _run_biggo(keyword, 1),
+            _run_biggo(f"全聯 {keyword}", 1),
         ]
         await asyncio.gather(*tasks)
 
@@ -232,10 +230,8 @@ class ShopeeAdapter(BaseStoreAdapter):
         tasks = [
             _run_feebee(keyword, 1),
             _run_feebee(keyword, 2),
-            _run_feebee(keyword, 3),
-            _run_biggo(f"蝦皮購物 {keyword}", 1),
-            _run_biggo(f"蝦皮購物 {keyword}", 2),
-            _run_biggo(f"蝦皮商城 {keyword}", 1),
+            _run_biggo(keyword, 1),
+            _run_biggo(keyword, 2),
         ]
         await asyncio.gather(*tasks)
 

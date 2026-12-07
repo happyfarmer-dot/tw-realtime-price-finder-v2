@@ -409,6 +409,8 @@ class AggregatorIndexCache:
     def __init__(self) -> None:
         self._inflight: dict[str, asyncio.Task[list[dict]]] = {}
         self._cache: dict[str, tuple[float, list[dict]]] = {}
+        self._feebee_sem = asyncio.Semaphore(2)
+        self._biggo_sem = asyncio.Semaphore(2)
 
     async def fetch_feebee_page(self, keyword: str, page: int = 1, timeout: float = 4.2) -> list[dict]:
         key = f"feebee:{keyword}:p{page}"
