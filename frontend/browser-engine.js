@@ -293,10 +293,21 @@
   let activeProxyBase = '';
 
   async function fetchViaProxy(targetUrl, timeoutMs = 6500) {
+    // 1. 若使用者已設定專屬 Cloudflare Worker，優先走 Worker
     if (activeProxyBase) {
       const workerUrl = `${activeProxyBase.replace(/\/+$/, '')}/proxy?url=${encodeURIComponent(targetUrl)}`;
       return await fetchWithTimeout(workerUrl, timeoutMs);
     }
+
+    // 2. 優先嘗試瀏覽器直連（搭配 Firefox CORS Everywhere / Allow CORS 插件即可免後端秒搜）
+    try {
+      const directText = await fetchWithTimeout(targetUrl, timeoutMs);
+      if (directText && directText.length > 50) return directText;
+    } catch {
+      // 未開啟 CORS 插件時會被瀏覽器擋下，自動降級至公開代理
+    }
+
+    // 3. 最後備援：公開 CORS 代理
     let lastErr = null;
     for (const buildProxy of CORS_PROXIES) {
       try {
@@ -306,7 +317,7 @@
         lastErr = err;
       }
     }
-    throw lastErr || new Error('All CORS proxies failed');
+    throw lastErr || new Error('CORS blocked and proxies unavailable');
   }
 
   // Shared Feebee & BigGo HTML cache per session (TTL 45s)
