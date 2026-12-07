@@ -65,6 +65,7 @@
     const preferDark = savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches);
     applyTheme(preferDark ? 'dark' : 'light');
 
+    const DEFAULT_STATIC_API = 'https://tw-realtime-price-finder-fi2n.onrender.com';
     // API Base
     const urlParams = new URLSearchParams(window.location.search);
     const paramApi = (urlParams.get('api') || '').trim().replace(/\/+$/, '');
@@ -72,7 +73,8 @@
       state.apiBase = /^https?:\/\//i.test(paramApi) ? paramApi : `https://${paramApi}`;
       localStorage.setItem(STORAGE_API_BASE, state.apiBase);
     } else {
-      state.apiBase = (localStorage.getItem(STORAGE_API_BASE) || '').trim().replace(/\/+$/, '');
+      const saved = (localStorage.getItem(STORAGE_API_BASE) || '').trim().replace(/\/+$/, '');
+      state.apiBase = saved || (state.isStaticHost ? DEFAULT_STATIC_API : '');
     }
     state.apiMode =
       localStorage.getItem('tw_price_finder_api_mode_v1') ||
